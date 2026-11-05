@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+data/cache/
+models/*.zip
+models/*.pth
+models/*.pt
+models/reward_history_*.csv
+reports/*.csv
+reports/*.json
+.streamlit/secrets.toml
