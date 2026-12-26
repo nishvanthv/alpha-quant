@@ -73,3 +73,56 @@ def test_reward_is_log_portfolio_return_and_episode_terminates():
         _, _, terminated, _, _ = env.step(HOLD)
     with pytest.raises(RuntimeError):
         env.step(HOLD)
+
+
+def gapped_data(length=100, gap=1.05):
+    """Every day opens 5% above the previous close, so open and close differ."""
+    data = market_data(length)
+    data["Open"] = data["Close"].shift(1).fillna(data["Close"].iloc[0]) * gap
+    data["High"] = data[["Open", "Close"]].max(axis=1) + 1
+    data["Low"] = data[["Open", "Close"]].min(axis=1) - 1
+    return data
+
+
+def test_orders_fill_at_next_open():
+    env = TradingEnv(gapped_data(), transaction_cost=0, slippage=0)
+    env.reset()
+    for action in (BUY, SELL):
+        expected = env.data["Open"].iloc[env.index + 1]
+        expected_date = env.data.index[env.index + 1]
+        _, _, _, _, info = env.step(action)
+        assert info["quantity"] > 0
+        assert info["fill_price"] == pytest.approx(expected)
+        assert info["fill_timestamp"] == expected_date
+
+
+def test_gap_up_never_overspends_cash():
+    env = TradingEnv(gapped_data(gap=1.20), initial_capital=1_000)
+    env.reset()
+    _, _, _, _, info = env.step(BUY)
+    assert info["quantity"] > 0
+    assert env.cash >= 0
+
+
+def test_trade_start_uses_earlier_rows_only_for_warm_up():
+    data = market_data(100)
+    start = data.index[60]
+    env = TradingEnv(data, trade_start=start)
+    assert env.data.index[0] == start
+    assert len(env.data) == 40
+
+
+def test_features_do_not_depend_on_where_the_data_starts():
+    data = market_data(400)
+    data["Close"] = data["Close"] + np.sin(np.arange(400)) * 2
+    data["High"], data["Low"] = data["Close"] + 5, data["Close"] - 5
+    data["Open"] = data["Close"]
+    full, late = TradingEnv(data), TradingEnv(data.iloc[40:])
+    assert late.data["momentum"].iloc[-1] == pytest.approx(full.data["momentum"].iloc[-1])
+
+
+def test_features_are_unchanged_when_future_rows_are_removed():
+    data = market_data(200)
+    cut = TradingEnv(data.iloc[:150]).data
+    full = TradingEnv(data).data.loc[cut.index]
+    pd.testing.assert_frame_equal(cut, full)

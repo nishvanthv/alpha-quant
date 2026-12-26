@@ -29,8 +29,8 @@ def calculate_metrics(
     mean_return = float(returns.mean()) if not returns.empty else 0.0
     daily_vol = float(returns.std(ddof=1)) if len(returns) > 1 else 0.0
     sharpe = mean_return / daily_vol * np.sqrt(periods_per_year) if daily_vol > 0 else 0.0
-    downside = returns[returns < 0]
-    downside_vol = float(np.sqrt(np.mean(np.square(downside)))) if not downside.empty else 0.0
+    # Downside deviation averages over every period, counting gains as zero.
+    downside_vol = float(np.sqrt(np.mean(np.square(returns.clip(upper=0))))) if not returns.empty else 0.0
     sortino = mean_return / downside_vol * np.sqrt(periods_per_year) if downside_vol > 0 else 0.0
     drawdown = values / values.cummax() - 1
 

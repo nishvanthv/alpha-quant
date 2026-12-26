@@ -11,16 +11,15 @@ import pandas as pd
 from agents.predict import load_model
 from environment.trading_env import BUY, HOLD, SELL, TradingEnv
 from evaluation.metrics import calculate_metrics
-from features.indicators import prepare_features
 
 
 def _record_equity_curve(history: pd.DataFrame, initial_capital: float) -> pd.Series:
     if history.empty:
         return pd.Series([initial_capital], dtype=float)
-    first_timestamp = pd.Timestamp(history["timestamp"].iloc[0]) - pd.Timedelta(microseconds=1)
-    initial = pd.Series([initial_capital], index=[first_timestamp])
-    traded = history.set_index("timestamp")["portfolio_value"]
-    return pd.concat([initial, traded]).groupby(level=0).last()
+    # Each portfolio value is marked at the close after the decision, so date it there.
+    initial = pd.Series([initial_capital], index=[pd.Timestamp(history["timestamp"].iloc[0])])
+    traded = history.set_index("valuation_timestamp")["portfolio_value"]
+    return pd.concat([initial, traded])
 
 
 def run_agent_backtest(
@@ -31,6 +30,7 @@ def run_agent_backtest(
     slippage: float = 0.0005,
     max_position: float = 1.0,
     risk_penalty: float = 0.0,
+    trade_start: str | pd.Timestamp | None = None,
 ) -> dict:
     """Run a pre-trained model once over unseen chronological test data."""
     env = TradingEnv(
@@ -40,6 +40,7 @@ def run_agent_backtest(
         slippage=slippage,
         max_position=max_position,
         risk_penalty=risk_penalty,
+        trade_start=trade_start,
     )
     observation, _ = env.reset()
     history: list[dict] = []
@@ -64,15 +65,16 @@ def run_strategy_backtest(
     transaction_cost: float = 0.001,
     slippage: float = 0.0005,
     max_position: float = 1.0,
+    trade_start: str | pd.Timestamp | None = None,
 ) -> dict:
-    """Simulate buy-and-hold or a causal SMA crossover with shared execution rules."""
-    frame = prepare_features(data)
+    """Simulate buy-and-hold or a causal EMA-over-SMA crossover with shared execution rules."""
     env = TradingEnv(
         data,
         initial_capital=initial_capital,
         transaction_cost=transaction_cost,
         slippage=slippage,
         max_position=max_position,
+        trade_start=trade_start,
     )
     observation, _ = env.reset()
     history: list[dict] = []
@@ -81,7 +83,7 @@ def run_strategy_backtest(
         if strategy == "buy_and_hold":
             action = BUY if env.index == 0 else HOLD
         elif strategy == "sma_crossover":
-            row = frame.loc[env.data.index[env.index]]
+            row = env.data.iloc[env.index]
             action = BUY if row["EMA"] > row["SMA"] else SELL
         else:
             raise ValueError(f"Unsupported strategy: {strategy}")

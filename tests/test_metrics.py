@@ -33,3 +33,10 @@ def test_zero_volatility_has_finite_ratios():
 def test_invalid_equity_is_rejected():
     with pytest.raises(ValueError):
         calculate_metrics([100, 0])
+
+
+def test_sortino_averages_downside_over_all_periods():
+    equity = pd.Series([100.0, 110.0, 99.0, 108.9])
+    returns = np.array([0.10, -0.10, 0.10])
+    expected = returns.mean() / np.sqrt(np.mean(np.minimum(returns, 0) ** 2)) * np.sqrt(252)
+    assert calculate_metrics(equity)["sortino_ratio"] == pytest.approx(expected)

@@ -7,14 +7,18 @@ import numpy as np
 import pandas as pd
 from gymnasium import spaces
 
-from features.indicators import prepare_features
+from features.indicators import FEATURE_COLUMNS, prepare_features
 
 HOLD, BUY, SELL = 0, 1, 2
 ACTION_NAMES = {HOLD: "hold", BUY: "buy", SELL: "sell"}
 
 
 class TradingEnv(gym.Env):
-    """Trade one adjusted-price asset; each action is executed at that day's close."""
+    """Trade one asset: decide on day t's close, fill at day t+1's open.
+
+    ``trade_start`` keeps earlier rows for indicator warm-up only, so a test
+    period can use every one of its own days without trading before it begins.
+    """
 
     metadata = {"render_modes": []}
 
@@ -26,6 +30,7 @@ class TradingEnv(gym.Env):
         slippage: float = 0.0005,
         max_position: float = 1.0,
         risk_penalty: float = 0.0,
+        trade_start: str | pd.Timestamp | None = None,
     ) -> None:
         super().__init__()
         if initial_capital <= 0:
@@ -39,8 +44,16 @@ class TradingEnv(gym.Env):
         if risk_penalty < 0:
             raise ValueError("risk_penalty cannot be negative.")
         self.data = prepare_features(data)
+        if trade_start is not None:
+            self.data = self.data.loc[self.data.index >= pd.Timestamp(trade_start)].copy()
         if len(self.data) < 2:
             raise ValueError("At least two rows are required after indicator warm-up.")
+        # Plain arrays: step() runs millions of times in training and .iloc is slow.
+        self._open = self.data["Open"].to_numpy(dtype=np.float64)
+        self._close = self.data["Close"].to_numpy(dtype=np.float64)
+        features = self.data[FEATURE_COLUMNS].copy()
+        features["volume_change"] = features["volume_change"].clip(-5, 5)
+        self._features = features.to_numpy(dtype=np.float64)
         self.initial_capital = float(initial_capital)
         self.transaction_cost = float(transaction_cost)
         self.slippage = float(slippage)
@@ -61,23 +74,9 @@ class TradingEnv(gym.Env):
         self.total_transaction_costs = 0.0
 
     def _observation(self) -> np.ndarray:
-        row = self.data.iloc[self.index]
-        price = float(row["Close"])
+        price = float(self._close[self.index])
         equity = max(self.cash + self.holdings * price, 1e-8)
-        market = np.array(
-            [
-                row["daily_return"],
-                row["price_return"],
-                row["sma_distance"],
-                row["ema_distance"],
-                row["rsi"],
-                row["macd"],
-                row["macd_signal"],
-                row["volatility"],
-                np.clip(row["volume_change"], -5, 5),
-            ],
-            dtype=np.float64,
-        )
+        market = self._features[self.index]
         account = np.array(
             [
                 self.cash / self.initial_capital,
@@ -110,8 +109,8 @@ class TradingEnv(gym.Env):
         if not self.action_space.contains(action):
             raise ValueError(f"Invalid action {action!r}; expected 0 (hold), 1 (buy), or 2 (sell).")
 
-        row = self.data.iloc[self.index]
-        price = float(row["Close"])
+        price = float(self._close[self.index])
+        next_open = float(self._open[self.index + 1])
         equity_before = self.cash + self.holdings * price
         transaction_cost = 0.0
         quantity = 0
@@ -120,7 +119,8 @@ class TradingEnv(gym.Env):
         fill_price = price
 
         if action == BUY:
-            fill_price = price * (1 + self.slippage)
+            fill_price = next_open * (1 + self.slippage)
+            # Size on what is known at the close; `affordable` handles an overnight gap up.
             target_shares = int(self.max_position * equity_before / price)
             desired = max(0, target_shares - self.holdings)
             affordable = int(
@@ -140,7 +140,7 @@ class TradingEnv(gym.Env):
         elif action == SELL:
             if self.holdings:
                 quantity = self.holdings
-                fill_price = price * (1 - self.slippage)
+                fill_price = next_open * (1 - self.slippage)
                 notional = quantity * fill_price
                 transaction_cost = notional * self.transaction_cost
                 trade_pnl = quantity * fill_price - transaction_cost - quantity * self.average_cost
@@ -154,7 +154,7 @@ class TradingEnv(gym.Env):
         self.total_transaction_costs += transaction_cost
         decision_index = self.index
         self.index += 1
-        next_price = float(self.data.iloc[self.index]["Close"])
+        next_price = float(self._close[self.index])
         previous_value = max(equity_before, 1e-8)
         self.portfolio_value = self.cash + self.holdings * next_price
         daily_return = self.portfolio_value / previous_value - 1
@@ -163,6 +163,8 @@ class TradingEnv(gym.Env):
         terminated = self.index == len(self.data) - 1
         info = {
             "timestamp": self.data.index[decision_index],
+            "fill_timestamp": self.data.index[self.index] if quantity else None,
+            "valuation_timestamp": self.data.index[self.index],
             "action": ACTION_NAMES[int(action)],
             "price": price,
             "fill_price": fill_price if quantity else None,
