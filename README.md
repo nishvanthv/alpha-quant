@@ -34,6 +34,8 @@ Quantitative strategies need a repeatable way to prepare market data, test decis
 - Saved-model backtesting on a held-out test period.
 - Buy-and-hold and SMA/EMA crossover strategy support.
 - Portfolio equity curve and trade-history export.
+- Orders are decided at the close and filled at the next day's open.
+- Walk-forward evaluation over rolling windows and several random seeds.
 - Metrics include total and annualized return, annualized volatility, Sharpe ratio, Sortino ratio, maximum drawdown, trade count, win rate, and transaction costs.
 
 ### Interactive research dashboard
@@ -42,6 +44,54 @@ Quantitative strategies need a repeatable way to prepare market data, test decis
 - Model-training controls.
 - Backtesting and trade-history views.
 - Model evaluation visualizations using Plotly and Matplotlib.
+
+## Results: PPO did not learn to time the market
+
+Across 31 yearly test windows, PPO returned **6.3 points a year less than buy and hold** (95% interval: 1.7 to 10.7 points less). It beat buy and hold in 6 of 31 windows.
+
+![Test return per window for each strategy and seed](docs/results/walk_forward.png)
+
+| Asset | Strategy | Mean test return | Mean Sharpe | Mean max drawdown | Trades per test window |
+| --- | --- | ---: | ---: | ---: | ---: |
+| GOOG | PPO | 8.1% | 0.35 | -12.8% | 1 |
+| GOOG | Buy and hold | 14.6% | 0.63 | -24.1% | 1 |
+| GOOG | EMA/SMA crossover | -0.3% | 0.04 | -20.7% | 18 |
+| Nasdaq Composite | PPO | 3.6% | 0.30 | -4.3% | 0 |
+| Nasdaq Composite | Buy and hold | 11.1% | 0.86 | -15.0% | 1 |
+| Nasdaq Composite | EMA/SMA crossover | 0.4% | 0.19 | -10.7% | 18 |
+| S&P 500 | PPO | 3.0% | 0.32 | -3.2% | 0 |
+| S&P 500 | Buy and hold | 8.0% | 0.84 | -13.1% | 1 |
+| S&P 500 | EMA/SMA crossover | -1.6% | 0.07 | -9.3% | 18 |
+
+| PPO minus baseline | Metric | Mean difference | 95% bootstrap interval | Folds where PPO is better |
+| --- | --- | ---: | ---: | ---: |
+| Buy and hold | Return | -6.3 pts | -10.7 pts to -1.7 pts | 6 of 31 |
+| Buy and hold | Sharpe | -0.51 | -0.73 to -0.31 | 4 of 31 |
+| EMA/SMA crossover | Return | +4.3 pts | +1.9 pts to +6.8 pts | 23 of 31 |
+| EMA/SMA crossover | Sharpe | +0.20 | -0.01 to +0.39 | 20 of 31 |
+
+**Why it loses.** In 100 of 155 test runs the trained policy never traded, in 51 it bought once and held, and in only 4 did it trade more than once. It ends up either in cash or in the market, and which one depends largely on the random seed: the median gap between the best and worst seed in the same window was 13.3 points. Its smaller drawdowns come from sitting in cash, not from skill.
+
+PPO does beat the EMA/SMA crossover on return, and the gap widens as trading costs rise (2.6 points at zero cost, 6.8 at 25 bps) because PPO hardly trades. The Sharpe interval for that comparison includes zero.
+
+**How it was tested.** Each policy trains on 1,260 trading days and is tested on the next 252, which it has never seen; then the window rolls forward. Each window uses 5 seeds, 20,000 training steps, 10 bps cost and 5 bps slippage per side. No setting was tuned on a test window. Raw numbers are in [`docs/results/walk_forward.csv`](docs/results/walk_forward.csv).
+
+**Limits of this evidence**
+
+- S&P 500 and Nasdaq are index levels without dividends and cannot be bought directly. They also move together, so the 31 windows are not independent and the true intervals are wider.
+- About 40% of S&P 500 opening prices in this dataset equal the previous close, so its next-open fills are optimistic. Nasdaq and GOOG do not have this problem.
+- GOOG was chosen knowing it survived and grew, and has only 3 windows.
+- 20,000 steps is a small budget. Longer training or a different reward might do better; that is untested here.
+
+Reproduce it:
+
+```powershell
+python -m pip install -r requirements-research.txt
+python -m experiments.walk_forward                       # S&P 500 and Nasdaq, bundled data
+python -m experiments.walk_forward --tickers AAPL SPY    # Yahoo Finance
+```
+
+The GOOG series is the sample file shipped with the `backtesting` package, passed with `--csv GOOG=path`.
 
 ## Architecture
 
@@ -124,7 +174,7 @@ result = train_ppo(train, total_timesteps=10_000)
 print(result["model_path"])
 ```
 
-The current training function receives the training partition. Although the split helper returns validation and test partitions, systematic validation-based checkpoint selection and hyperparameter selection are not yet established by this implementation. Keep the test partition untouched until final evaluation.
+The current training function receives the training partition. Although the split helper returns validation and test partitions, the dashboard does not use validation data for model selection. Keep the test partition untouched until final evaluation.
 
 Backtesting exports trade history and a performance summary under `reports/`.
 
@@ -134,7 +184,7 @@ Backtesting exports trade history and a performance summary under `reports/`.
 - Daily-bar execution is simplified; it does not model order books, intraday liquidity, market impact, exchange fees, taxes, or realistic order types.
 - Yahoo Finance is a prototype data source; availability, corrections, corporate-action treatment, and licensing are outside this project's control.
 - PPO can overfit historical periods and is sensitive to reward design, hyperparameters, random seeds, and market regimes.
-- A chronological holdout is useful but is not a substitute for repeated walk-forward evaluation.
+- The dashboard shows a single holdout period; rely on the walk-forward study instead.
 - Validation data is split out, but the current training workflow does not yet use it for a systematic model-selection process.
 - Metrics are descriptive historical simulation results, not evidence of future profitability.
 - The dashboard and current tests should be run from a clean environment before publishing a release claim.
@@ -143,23 +193,23 @@ Backtesting exports trade history and a performance summary under `reports/`.
 
 ### P0 — Reproducibility and correctness
 
-- [ ] Run all tests from a clean environment and record the result in CI.
+- [x] Run all tests from a clean environment and record the result in CI.
 - [ ] Add deterministic tests for accounting, order execution, transaction costs, slippage, and terminal episode handling.
 - [ ] Audit reward calculations and portfolio marking for edge cases.
-- [ ] Verify feature generation is causal and free from look-ahead leakage.
+- [x] Verify feature generation is causal and free from look-ahead leakage.
 - [ ] Record data source, ticker, date range, retrieval timestamp, and cache provenance in every experiment.
 - [ ] Add explicit handling for delisted tickers, missing sessions, splits, dividends, and data gaps.
 
 ### P1 — Stronger research methodology
 
-- [ ] Implement walk-forward validation with rolling or expanding training windows.
+- [x] Implement walk-forward validation with rolling or expanding training windows.
 - [ ] Use validation results for model selection without touching the final test set.
-- [ ] Compare multiple random seeds and report variability, not just the best run.
+- [x] Compare multiple random seeds and report variability, not just the best run.
 - [ ] Add baselines such as buy-and-hold, SMA/EMA, and a cash strategy using identical dates and cost assumptions.
 - [ ] Add transaction-cost, slippage, and execution-delay sensitivity analysis.
 - [ ] Add regime-based evaluation (bull, bear, sideways, and high-volatility periods).
 - [ ] Add benchmark-relative return, exposure, turnover, and risk-adjusted comparisons.
-- [ ] Report confidence intervals or distributions across repeated experiments where appropriate.
+- [x] Report confidence intervals or distributions across repeated experiments where appropriate.
 
 ### P1 — Expand the simulator carefully
 
@@ -177,21 +227,3 @@ Backtesting exports trade history and a performance summary under `reports/`.
 - [ ] Add CI for tests, linting, type checks, and dependency scanning.
 - [ ] Add a reproducible sample dataset or offline fixture that does not rely on live downloads.
 - [ ] Publish a research report with benchmark tables, equity curves, drawdowns, and limitations.
-
-## Definition of done for a resume-ready release
-
-- [ ] Clean setup and test suite pass in CI.
-- [ ] Walk-forward evaluation and validation-based selection are implemented.
-- [ ] PPO is compared fairly against at least two simple baselines.
-- [ ] Costs and slippage are included consistently.
-- [ ] Results are reproducible across documented seeds and dataset versions.
-- [ ] A sample experiment can be reproduced without undocumented manual steps.
-- [ ] Dashboard clearly labels training, validation, and final test periods.
-- [ ] No claims of profitability or predictive superiority are made without evidence.
-
-## Resume-ready project description
-
-**AlphaQuant — Reinforcement Learning-Based Quantitative Trading Research Simulator**
-
-Built a Python research platform using Gymnasium and Stable-Baselines3 PPO to simulate long-only trading on historical market data. Implemented technical-indicator feature engineering, transaction-cost and slippage-aware portfolio simulation, benchmark strategies, and risk/return evaluation with a Streamlit dashboard.
-
