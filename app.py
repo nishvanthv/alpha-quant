@@ -151,22 +151,27 @@ with backtesting:
     if run_test and data is not None and chosen_model is not None:
         try:
             _, _, test_data = chronological_split(data)
+            # Pass the full history for indicator warm-up; trading starts with the test period.
+            test_start = test_data.index.min()
             result = backtest_saved_model(
                 chosen_model,
-                test_data,
+                data,
+                trade_start=test_start,
                 initial_capital=initial_capital,
                 transaction_cost=fee,
                 slippage=slippage,
             )
             benchmark_sma = run_strategy_backtest(
-                test_data, "sma_crossover", initial_capital, fee, slippage
+                data, "sma_crossover", initial_capital, fee, slippage, trade_start=test_start
             )
             benchmark_aapl = None
             benchmark_spy = None
             for symbol in ("AAPL", "SPY"):
                 try:
-                    benchmark_data = download_market_data(symbol, test_data.index.min(), test_data.index.max() + pd.Timedelta(days=1))
-                    benchmark = run_strategy_backtest(benchmark_data, "buy_and_hold", initial_capital, fee, slippage)
+                    benchmark_data = download_market_data(symbol, data.index.min(), data.index.max() + pd.Timedelta(days=1))
+                    benchmark = run_strategy_backtest(
+                        benchmark_data, "buy_and_hold", initial_capital, fee, slippage, trade_start=test_start
+                    )
                     if symbol == "AAPL":
                         benchmark_aapl = benchmark
                     else:

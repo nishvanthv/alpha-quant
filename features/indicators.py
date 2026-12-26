@@ -9,7 +9,7 @@ from data.market_data import validate_market_data
 
 FEATURE_COLUMNS = [
     "daily_return",
-    "price_return",
+    "momentum",
     "sma_distance",
     "ema_distance",
     "rsi",
@@ -26,10 +26,11 @@ def add_indicators(
     ema_span: int = 20,
     rsi_window: int = 14,
     volatility_window: int = 20,
+    momentum_window: int = 20,
 ) -> pd.DataFrame:
     """Append SMA, EMA, RSI, MACD, returns, volatility, and volume features."""
     frame = validate_market_data(data)
-    if min(sma_window, ema_span, rsi_window, volatility_window) < 2:
+    if min(sma_window, ema_span, rsi_window, volatility_window, momentum_window) < 2:
         raise ValueError("Indicator windows must be at least 2.")
     close, volume = frame["Close"], frame["Volume"]
     frame["SMA"] = close.rolling(sma_window, min_periods=sma_window).mean()
@@ -48,7 +49,8 @@ def add_indicators(
         span=9, adjust=False, min_periods=9
     ).mean()
     frame["daily_return"] = close.pct_change()
-    frame["price_return"] = close / close.iloc[0] - 1
+    # A trailing return, so its value does not depend on where the data slice starts.
+    frame["momentum"] = close / close.shift(momentum_window) - 1
     frame["sma_distance"] = frame["SMA"] / close - 1
     frame["ema_distance"] = frame["EMA"] / close - 1
     frame["rsi"] = frame["RSI"] / 100

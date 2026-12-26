@@ -45,3 +45,15 @@ def test_chronological_splits_do_not_overlap():
     assert train.index.max() < validation.index.min()
     assert validation.index.max() < test.index.min()
     assert len(train) + len(validation) + len(test) == len(data)
+
+
+def test_equity_is_dated_at_the_close_that_values_it():
+    data = market_data()
+    data["Close"] = np.linspace(50, 80, len(data))
+    data["High"], data["Low"], data["Open"] = data["Close"] + 1, data["Close"] - 1, data["Close"]
+    result = run_strategy_backtest(data, "buy_and_hold", transaction_cost=0, slippage=0)
+    curve = result["equity_curve"]
+    last = result["trade_history"].iloc[-1]
+    assert curve.index[-1] == data.index[-1]
+    assert curve.iloc[-1] == last["cash"] + last["holdings"] * data["Close"].iloc[-1]
+    assert curve.index.is_unique
